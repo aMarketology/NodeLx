@@ -3,6 +3,8 @@ const { getSites, getSiteById, upsertSite, updateSite, deleteSite, idFromRepo } 
 const { setToken, removeToken, getToken } = require('../siteTokens');
 const { callRevalidate } = require('../revalidate');
 const { requireAuth, requireRole } = require('../auth/middleware');
+const { getPageContent, seedPageContent, upsertPageContent } = require('../pageContent');
+const { installModuleForSite } = require('../moduleInstaller');
 
 const router = express.Router();
 
@@ -45,6 +47,233 @@ module.exports = function sitesRouter(gitSync) {
   // GET /api/sites → list all sites (developer only)
   router.get('/api/sites', requireAuth, requireRole('developer'), (req, res) => {
     res.json({ sites: getSites() });
+  });
+
+  // GET /api/sites/audit → inspect each site's GitHub repo for PAT health, framework, content JSONs, and installed NodeLKX modules
+  router.get('/api/sites/audit', requireAuth, requireRole('developer'), sync, async (req, res) => {
+    const sites = getSites();
+    const audits = await Promise.all(
+      sites.map(async (site) => {
+        if (!site.repo || !/^[^/]+\/[^/]+$/.test(site.repo)) {
+          return {
+            id: site.id,
+            patOk: false,
+            patErr: 'No GitHub repo connected yet',
+            framework: site.framework || null,
+            contentFiles: [],
+            installed: null,
+          };
+        }
+
+        const verify = await req.gitSync.verifyRepo(site);
+        if (!verify.ok) {
+          return {
+            id: site.id,
+            patOk: false,
+            patErr: verify.error || 'Repo inaccessible',
+            framework: site.framework || null,
+            contentFiles: [],
+            installed: null,
+          };
+        }
+
+        const client = req.gitSync.clientFor(site);
+        const target = req.gitSync.resolveTarget(site);
+        try {
+          const { data: ref } = await client.git.getRef({
+            owner: target.owner,
+            repo: target.repo,
+            ref: `heads/${target.branch}`,
+          });
+          const [{ data: tree }, commitRes, deployRes] = await Promise.all([
+            client.git.getTree({
+              owner: target.owner,
+              repo: target.repo,
+              tree_sha: ref.object.sha,
+              recursive: '1',
+            }),
+            client.git.getCommit({
+              owner: target.owner,
+              repo: target.repo,
+              commit_sha: ref.object.sha,
+            }).catch(() => null),
+            client.repos.listDeployments({
+              owner: target.owner,
+              repo: target.repo,
+              per_page: 5,
+            }).catch(() => null),
+          ]);
+
+          const lastPushAt =
+            commitRes?.data?.committer?.date ||
+            commitRes?.data?.author?.date ||
+            null;
+          const lastCommitMessage = commitRes?.data?.message
+            ? String(commitRes.data.message).split('\n')[0]
+            : null;
+
+          let lastDeploymentAt = null;
+          if (Array.isArray(deployRes?.data) && deployRes.data.length > 0) {
+            for (const dep of deployRes.data) {
+              try {
+                const { data: statuses } = await client.repos.listDeploymentStatuses({
+                  owner: target.owner,
+                  repo: target.repo,
+                  deployment_id: dep.id,
+                  per_page: 5,
+                });
+                const okStatus = (statuses || []).find((st) => st.state === 'success');
+                if (okStatus) {
+                  lastDeploymentAt = okStatus.created_at || dep.updated_at || dep.created_at;
+                  break;
+                }
+              } catch {
+                // Deployment status scope not granted on this PAT; fall back to commit push date.
+                break;
+              }
+            }
+          }
+
+          const lastActivityAt = lastDeploymentAt || lastPushAt || site.lastEdited || null;
+          const paths = (tree.tree || []).map((t) => t.path);
+          const has = (re) => paths.some((p) => re.test(p));
+          const framework = has(/astro\.config\./i)
+            ? 'Astro'
+            : has(/next\.config\./i)
+              ? 'Next.js'
+              : (site.framework || 'Custom');
+          const contentFiles = paths.filter((p) => /^content\/.*\.json$/i.test(p));
+
+          const hasBridge = has(/NodelxBridge|NodelxEditor/i);
+          const hasAdminBar = has(/AdminBar|NodelxEditor/i);
+          const hasSaveApi = has(/api\/admin\/save/i);
+          const hasRevalidateApi = has(/api\/revalidate/i);
+          const hasCmsLib = has(/lib\/cms\.(ts|js)/i);
+          const hasHomeJson = has(/^content\/home\.json$/i);
+          const hasImageModal = has(/ImageSwapModal/i);
+          const hasImageApi = has(/api\/admin\/(images|upload)/i);
+          const hasBlogUi = has(/admin\/blog|blog-editor/i);
+          const hasBlogJson = has(/^content\/blog\.json$/i);
+          const hasSiteJson = has(/^content\/(site|theme)\.json$/i);
+          const hasThemeUi = has(/theme.*(editor|panel|modal)|admin\/theme/i);
+          const hasMenuUi = has(/(menu|nav).*(editor|panel|modal)|admin\/(menu|nav)/i);
+
+          const statusOf = (allOk, anyOk) => (allOk ? 'installed' : anyOk ? 'partial' : 'missing');
+
+          const textMissing = [
+            !hasBridge && 'NodelxBridge',
+            !hasAdminBar && 'AdminBar',
+            !hasSaveApi && '/api/admin/save',
+            !hasHomeJson && 'content/home.json',
+          ].filter(Boolean);
+
+          const imageMissing = [
+            !hasImageModal && 'ImageSwapModal',
+            !hasImageApi && '/api/admin/upload',
+          ].filter(Boolean);
+
+          const blogMissing = [
+            !hasBlogUi && '/admin/blog UI',
+            !hasBlogJson && 'content/blog.json',
+          ].filter(Boolean);
+
+          const themeEnabled = site.capabilities?.theme === true;
+          const themeMissing = [
+            !hasSiteJson && 'content/site.json',
+            !hasThemeUi && 'Theme editor UI',
+            !themeEnabled && 'Disabled in site config',
+          ].filter(Boolean);
+
+          const menuEnabled = site.capabilities?.menu === true;
+          const menuMissing = [
+            !hasSiteJson && 'content/site.json',
+            !hasMenuUi && 'Menu editor UI',
+            !menuEnabled && 'Disabled in site config',
+          ].filter(Boolean);
+
+          const speedConfigured = Boolean(site.speed?.enabled || site.capabilities?.speed);
+
+          const modules = {
+            text: {
+              label: 'Text editing',
+              status: statusOf(textMissing.length === 0, hasBridge || hasSaveApi || hasHomeJson),
+              detail: textMissing.length === 0
+                ? `Bridge, AdminBar, Save API & ${contentFiles.length} JSONs`
+                : `Missing: ${textMissing.join(', ')}`,
+            },
+            imageEditing: {
+              label: 'Image swapping',
+              status: statusOf(imageMissing.length === 0, hasImageModal || hasImageApi),
+              detail: imageMissing.length === 0
+                ? 'ImageSwapModal + upload/browse endpoints'
+                : `Missing: ${imageMissing.join(', ')}`,
+            },
+            blog: {
+              label: 'Blog editor',
+              status: statusOf(blogMissing.length === 0, hasBlogUi || hasBlogJson),
+              detail: blogMissing.length === 0
+                ? '/admin/blog + content/blog.json'
+                : `Missing: ${blogMissing.join(', ')}`,
+            },
+            theme: {
+              label: 'Theme editor (fonts + colors)',
+              status: statusOf(hasSiteJson && (hasThemeUi || themeEnabled), hasSiteJson || themeEnabled),
+              detail: hasSiteJson && (hasThemeUi || themeEnabled)
+                ? 'content/site.json + theme config active'
+                : `Missing: ${themeMissing.join(', ')}`,
+            },
+            menu: {
+              label: 'Menu / navigation editor',
+              status: statusOf(hasSiteJson && (hasMenuUi || menuEnabled), hasSiteJson || menuEnabled),
+              detail: hasSiteJson && (hasMenuUi || menuEnabled)
+                ? 'content/site.json + nav config active'
+                : `Missing: ${menuMissing.join(', ')}`,
+            },
+            speed: {
+              label: 'Image speed (resize on upload)',
+              status: speedConfigured ? 'installed' : 'missing',
+              detail: speedConfigured
+                ? `Enabled (${site.speed?.maxWidth || 2400}px, q${site.speed?.quality || 82})`
+                : 'Not enabled in site speed settings',
+            },
+          };
+
+          const installedCount = Object.values(modules).filter((m) => m.status === 'installed').length;
+
+          return {
+            id: site.id,
+            patOk: true,
+            patErr: null,
+            framework,
+            contentFiles,
+            lastPushAt,
+            lastDeploymentAt,
+            lastActivityAt,
+            lastCommitMessage,
+            core: {
+              revalidateApi: hasRevalidateApi,
+              cmsLib: hasCmsLib,
+              adminDashboard: has(/(app|src\/app|src\/pages)\/admin\//i),
+            },
+            modules,
+            installedCount,
+            totalModules: Object.keys(modules).length,
+          };
+        } catch (err) {
+          return {
+            id: site.id,
+            patOk: true,
+            patErr: `Tree scan failed on branch "${target.branch}": ${err.message}`,
+            framework: site.framework || null,
+            contentFiles: [],
+            installed: null,
+          };
+        }
+      }),
+    );
+
+    const byId = Object.fromEntries(audits.map((a) => [a.id, a]));
+    res.json({ ok: true, audits: byId, auditedAt: new Date().toISOString() });
   });
 
   // POST /api/sites → onboard (create) a new site
@@ -99,6 +328,47 @@ module.exports = function sitesRouter(gitSync) {
       res.json({ site: site.id, ...result });
     });
 
+    // POST /api/sites/:id/pat → test a new PAT against GitHub and persist it if valid
+    router.post('/api/sites/:id/pat', requireAuth, requireRole('developer'), sync, async (req, res) => {
+      const site = getSiteById(req.params.id);
+      if (!site) return res.status(404).json({ error: 'Site not found' });
+
+      const pat = typeof req.body?.pat === 'string' ? req.body.pat.trim() : '';
+      if (!pat) return res.status(400).json({ error: 'A GitHub PAT is required' });
+
+      const check = await req.gitSync.verifyRepo({ ...site, _pat: pat });
+      if (!check.ok) {
+        return res.status(401).json({
+          ok: false,
+          error: check.error || 'Token could not access this repository',
+        });
+      }
+
+      setToken(site.id, pat);
+      res.json({ ok: true, site: site.id, fullName: check.fullName, defaultBranch: check.defaultBranch });
+    });
+
+    // POST /api/sites/:id/install-module → install a missing/partial NodeLKX module using the site's valid PAT
+    router.post('/api/sites/:id/install-module', requireAuth, requireRole('developer'), sync, async (req, res) => {
+      const site = getSiteById(req.params.id);
+      if (!site) return res.status(404).json({ error: 'Site not found' });
+
+      const moduleKey = typeof req.body?.module === 'string' ? req.body.module.trim() : '';
+      if (!moduleKey) return res.status(400).json({ error: 'module is required' });
+
+      try {
+        const result = await installModuleForSite({
+          site,
+          moduleKey,
+          gitSync: req.gitSync,
+          authorEmail: req.user?.email,
+        });
+        res.json(result);
+      } catch (err) {
+        res.status(err.status || 500).json({ error: err.message });
+      }
+    });
+
   // GET /api/sites/:id → single site
   router.get('/api/sites/:id', requireAuth, requireRole('developer'), (req, res) => {
     const site = getSiteById(req.params.id);
@@ -145,6 +415,10 @@ module.exports = function sitesRouter(gitSync) {
 
       const page = req.params.page.replace(/[^a-zA-Z0-9_-]/g, '');
       try {
+        if (usesSupabaseContent(site)) {
+          const content = await readStoredPage(site, page, req.gitSync);
+          return res.json({ ok: true, content, store: 'supabase' });
+        }
         const { content, sha } = await req.gitSync.readFile(site, `content/${page}.json`);
         res.json({ ok: true, content: JSON.parse(content), sha });
       } catch (err) {
@@ -152,7 +426,7 @@ module.exports = function sitesRouter(gitSync) {
       }
     });
 
-    // PUT /api/editor/content/:siteId/:page → commit content to GitHub + revalidate
+    // PUT /api/editor/content/:siteId/:page → staging writes Supabase; live main commits are refused
     router.put('/api/editor/content/:siteId/:page', requireAuth, requireRole('developer'), sync, async (req, res) => {
       const site = getSiteById(req.params.siteId);
       if (!site) return res.status(404).json({ error: `Unknown site: ${req.params.siteId}` });
@@ -165,6 +439,14 @@ module.exports = function sitesRouter(gitSync) {
       }
 
       try {
+        if (mainCommitBlocked(site) && !req.body?.publishToProduction) {
+          return res.status(409).json({
+            error: 'This site publishes to the client server. Edit the staging site instead.',
+          });
+        }
+        if (usesSupabaseContent(site)) {
+          return res.json(await writeStoredPage(site, page, content, revalidatePaths));
+        }
         const repoPath = `content/${page}.json`;
         const body = JSON.stringify(content, null, 2);
         const commit = await req.gitSync.commitFile(
@@ -193,6 +475,10 @@ module.exports = function sitesRouter(gitSync) {
 
       const page = req.params.page.replace(/[^a-zA-Z0-9_-]/g, '');
       try {
+        if (usesSupabaseContent(site)) {
+          const content = await readStoredPage(site, page, req.gitSync);
+          return res.json({ ok: true, content, store: 'supabase' });
+        }
         const { content, sha } = await req.gitSync.readFile(site, `content/${page}.json`);
         res.json({ ok: true, content: JSON.parse(content), sha });
       } catch (err) {
@@ -212,6 +498,14 @@ module.exports = function sitesRouter(gitSync) {
     }
 
     try {
+      if (mainCommitBlocked(site) && !req.body?.publishToProduction) {
+        return res.status(409).json({
+          error: 'This site publishes to the client server. Edit the staging site instead.',
+        });
+      }
+      if (usesSupabaseContent(site)) {
+        return res.json(await writeStoredPage(site, page, content, revalidatePaths));
+      }
       const repoPath = `content/${page}.json`;
       const body = JSON.stringify(content, null, 2);
       const commit = await req.gitSync.commitFile(
@@ -251,6 +545,37 @@ module.exports = function sitesRouter(gitSync) {
         },
       });
     });
+
+  // ─── Supabase content handling ────────────────────────────────────────────
+  // For sites using Supabase as the content store, route saves to Supabase
+  // and refuse commits that would publish the live Modern Parking site.
+
+  function usesSupabaseContent(site) {
+    return site?.contentStore === 'supabase';
+  }
+
+  function mainCommitBlocked(site) {
+    return site?.blockMainCommits === true;
+  }
+
+  async function readStoredPage(site, page, gitSync) {
+    const stored = await getPageContent(site.id, page);
+    if (stored?.content) return stored.content;
+
+    const { content } = await gitSync.readFile(site, `content/${page}.json`);
+    const parsed = JSON.parse(content);
+    await seedPageContent(site.id, page, parsed);
+    return parsed;
+  }
+
+  async function writeStoredPage(site, page, content, revalidatePaths) {
+    const saved = await upsertPageContent(site.id, page, content);
+    const revalidateResults =
+      site.liveUrl && Array.isArray(revalidatePaths) && revalidatePaths.length
+        ? await callRevalidate(site.liveUrl, revalidatePaths)
+        : [];
+    return { ok: true, store: 'supabase', updatedAt: saved?.updated_at, revalidate: revalidateResults };
+  }
 
   return router;
 };

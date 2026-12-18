@@ -4,6 +4,7 @@ import { AuthProvider, useAuth } from './AuthContext';
 import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
 import Onboarding from './pages/Onboarding';
+import NewAstroSite from './pages/NewAstroSite';
 import Editor from './pages/Editor';
 import Email from './pages/Email';
 import Speed from './pages/Speed';
@@ -41,6 +42,14 @@ export default function AdminApp() {
             element={
               <RequireAuth>
                 <Onboarding />
+              </RequireAuth>
+            }
+          />
+          <Route
+            path="/admin/new-astro"
+            element={
+              <RequireAuth>
+                <NewAstroSite />
               </RequireAuth>
             }
           />

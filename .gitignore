@@ -13,8 +13,9 @@ build/
 .env.local
 .env.production
 
-# Secrets — per-site GitHub PATs (never commit)
+# Secrets — per-site & per-user GitHub tokens (never commit)
 content/.site-tokens.json
+content/.user-github-tokens.json
 
 # IDE
 .vscode/

@@ -9,11 +9,10 @@ const helmet       = require('helmet');
 const ContentStore  = require('./contentStore');
 const WebSocketServer = require('./websocket');
 const adminRoutes   = require('./routes/admin');
+const { createGithubAuthRouter } = require('./routes/githubAuth');
+const { createAstroScaffoldRouter } = require('./routes/astroScaffold');
 const sitesRoutes   = require('./routes/sites');
 const mediaRoutes   = require('./routes/media');
-const emailCampaignRoutes = require('./routes/email-campaigns');
-const blogPostRoutes = require('./routes/blog-posts');
-const calendarItemRoutes = require('./routes/calendar-items');
 const { ensureMediaBucket } = require('./mediaStore');
 const { getSiteByPageId, getSites } = require('./sites');
 const { getToken } = require('./siteTokens');
@@ -62,6 +61,10 @@ class NodeLxServer {
 
     // Auth + Admin routes (login page, /admin/*, /api/auth/*)
     this.app.use(adminRoutes);
+    this.app.use(createGithubAuthRouter());
+
+    // Astro site scaffolding router (create real GitHub repo + push starter + register site)
+    this.app.use(createAstroScaffoldRouter());
 
     // Sites router (onboarding + Git-backed publishing bridge)
     this.app.use(sitesRoutes(this.gitSync));
@@ -69,20 +72,12 @@ class NodeLxServer {
     // Media router (Supabase image storage + GitHub small-image commits)
     this.app.use(mediaRoutes(this.gitSync));
 
-    // Private blog records: bridge API key or developer session.
-    this.app.use(blogPostRoutes);
-
-    // Private campaign records: bridge API key or developer session.
-    this.app.use(emailCampaignRoutes);
-
-    // Private calendar items (events + social posts): bridge API key.
-    this.app.use(calendarItemRoutes);
-
     // ─── 🔒 API security boundary ───────────────────────────────────────────
     // Public: content reads + health (needed by the live site). Everything else
     // under /api/* requires a valid auth cookie.
     const isPublicGet = (u) =>
       u === '/api/health' ||
+      u === '/api/brand' ||
       u === '/api/content' ||
       u.startsWith('/api/content/');
 
@@ -149,6 +144,52 @@ class NodeLxServer {
     // Health check
     this.app.get('/api/health', (req, res) => {
       res.json({ status: 'ok', timestamp: new Date().toISOString() });
+    });
+
+    // Centralized NODELKX brand tokens + lockup config for connected client sites
+    this.app.get('/api/brand', (req, res) => {
+      const proto = req.headers['x-forwarded-proto'] || req.protocol || 'http';
+      const host = req.get('host');
+      const origin = host ? `${proto}://${host}` : '';
+      res.setHeader('Cache-Control', 'public, max-age=300');
+      res.json({
+        name: 'NODELKX',
+        tagline: 'Timeless Elegance · Modern Innovation',
+        logoUrl: `${origin}/nodlkx-rose.jpg`,
+        colors: {
+          roseRed: '#AC3448',
+          deepBurgundy: '#782C3C',
+          botanicalGreen: '#263E36',
+          midnightNavy: '#081430',
+          antiqueIvory: '#FAF6F3',
+          antiqueBeige: '#E8D8C8',
+        },
+        fonts: {
+          display: "'EB Garamond', Georgia, serif",
+          body: "'Lora', Georgia, serif",
+        },
+        labels: {
+          studioEyebrow: 'NODELKX · Editorial Studio',
+          mediaEyebrow: 'NODELKX · Media Archive',
+        },
+      });
+    });
+
+    // Shared NODELKX CSS custom properties served directly from NodeLkx
+    this.app.get('/sdk/brand.css', (req, res) => {
+      res.type('text/css');
+      res.setHeader('Cache-Control', 'public, max-age=300');
+      res.send(`:root {
+  --nodelkx-rose-red: #AC3448;
+  --nodelkx-burgundy: #782C3C;
+  --nodelkx-green: #263E36;
+  --nodelkx-navy: #081430;
+  --nodelkx-ivory: #FAF6F3;
+  --nodelkx-beige: #E8D8C8;
+  --font-nodlkx-display: 'EB Garamond', Georgia, serif;
+  --font-nodlkx-body: 'Lora', Georgia, serif;
+}
+`);
     });
 
     // Get all content

@@ -33,6 +33,8 @@
     "adminUrl": "https://modernparking.co/admin",
     "thumbnail": "",
     "status": "live",
+    "environment": "production",
+    "blockMainCommits": true,
     "patEnvVar": "MODERN_PAT",
     "capabilities": {
       "theme": false,
@@ -41,6 +43,26 @@
       "imageEditing": true
     },
     "lastEdited": "2026-10-13T00:00:00.000Z"
+  },
+  {
+    "id": "modernparking-staging",
+    "name": "Modern Parking (Staging)",
+    "subtitle": "Vercel preview — does not publish to the client server",
+    "repo": "ironoak-texas/modernparking-website",
+    "branch": "staging",
+    "liveUrl": "",
+    "adminUrl": "",
+    "thumbnail": "",
+    "status": "draft",
+    "environment": "staging",
+    "contentStore": "supabase",
+    "patEnvVar": "MODERN_PAT",
+    "capabilities": {
+      "theme": false,
+      "menu": false,
+      "blog": true,
+      "imageEditing": true
+    }
   },
   {
     "id": "austin-web-services",
@@ -93,11 +115,39 @@
     "subtitle": "Remodeling and construction - Austin, TX",
     "repo": "ironoak-texas/spindler-constructionv3",
     "branch": "main",
-    "adminUrl": "/admin/home",
-    "status": "draft",
+    "liveUrl": "https://www.spindler-construction.com",
+    "adminUrl": "https://www.spindler-construction.com/admin",
+    "thumbnail": "",
+    "status": "live",
     "patEnvVar": "SPINDLER_PAT",
     "capabilities": {
+      "theme": false,
+      "menu": false,
+      "blog": true,
+      "email": true,
+      "calendar": true,
       "imageEditing": true
+    }
+  },
+  {
+    "id": "nodelkx-site",
+    "name": "Austin-Web LKX Official Site",
+    "subtitle": "Astro marketing site for the Austin Web front-end builder (Coming Soon)",
+    "framework": "astro",
+    "repo": "",
+    "branch": "main",
+    "liveUrl": "",
+    "adminUrl": "",
+    "thumbnail": "",
+    "status": "coming-soon",
+    "environment": "under-construction",
+    "capabilities": {
+      "text": true,
+      "imageEditing": true,
+      "blog": true,
+      "theme": true,
+      "menu": true,
+      "speed": true
     }
   }
 ]

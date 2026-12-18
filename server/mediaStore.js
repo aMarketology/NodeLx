@@ -24,7 +24,11 @@ const MIME_TYPES = [
 /**
  * Per-client bucket name. Sanitised siteId → media-<siteId>.
  */
-const bucketName = (siteId) => `media-${siteId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+const bucketName = (siteId) => {
+  if (!siteId || typeof siteId !== 'string') return 'media';
+  const clean = siteId.replace(/[^a-zA-Z0-9_-]/g, '');
+  return clean ? `media-${clean}` : 'media';
+};
 
 /**
  * Ensure a client's bucket exists and is public.

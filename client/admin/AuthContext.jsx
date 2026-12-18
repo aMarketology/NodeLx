@@ -24,7 +24,34 @@ export function AuthProvider({ children }) {
 
   const login = useCallback(async (email, password) => {
     const res = await api.login(email, password);
-    setUser({ email: res.email, role: res.role });
+    const me = await api.me().catch(() => ({ email: res.email, role: res.role }));
+    setUser(me);
+    return res;
+  }, []);
+
+  const loginWithGithubToken = useCallback(async (payload) => {
+    const res = await api.loginWithGithubToken(payload);
+    setUser({
+      id: res.id,
+      email: res.email,
+      role: res.role,
+      name: res.name,
+      githubLogin: res.githubLogin,
+      avatarUrl: res.avatarUrl,
+      hasGithub: true,
+    });
+    return res;
+  }, []);
+
+  const connectGithub = useCallback(async (payload) => {
+    const res = await api.connectGithub(payload);
+    setUser((prev) => ({
+      ...(prev || {}),
+      githubLogin: res.githubLogin,
+      avatarUrl: res.avatarUrl,
+      name: res.name || prev?.name,
+      hasGithub: true,
+    }));
     return res;
   }, []);
 
@@ -37,7 +64,7 @@ export function AuthProvider({ children }) {
   }, []);
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, logout, refresh }}>
+    <AuthContext.Provider value={{ user, loading, login, loginWithGithubToken, connectGithub, logout, refresh }}>
       {children}
     </AuthContext.Provider>
   );

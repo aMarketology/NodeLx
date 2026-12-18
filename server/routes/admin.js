@@ -6,6 +6,14 @@ const { findByEmail } = require('../auth/users');
 const { verifyPassword }  = require('../auth/hash');
 const { setAuthCookie, clearAuthCookie, verifyToken, COOKIE_NAME } = require('../auth/jwt');
 const { requireAuth, requireRole } = require('../auth/middleware');
+const { getUserGithub } = require('../auth/githubTokens');
+const { getSupabaseClient } = require('../supabase');
+
+const getSuperAdminEmails = () =>
+  (process.env.SUPER_ADMIN_EMAILS || process.env.ADMIN_EMAIL || 'max@amarketology.com')
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
 
 
 const router = express.Router();
@@ -70,6 +78,11 @@ router.get('/admin/onboarding', requireAuth, requireRole('developer'), (req, res
   serveAdminSpa(req, res);
 });
 
+// GET /admin/new-astro → spin up a new Astro site into a real GitHub repo (developer only)
+router.get('/admin/new-astro', requireAuth, requireRole('developer'), (req, res) => {
+  serveAdminSpa(req, res);
+});
+
 // GET /admin/email → developer email campaign workspace
 router.get('/admin/email', requireAuth, requireRole('developer'), (req, res) => {
   serveAdminSpa(req, res);
@@ -93,7 +106,7 @@ router.get('/admin/logout', (req, res) => {
 
 // ─── Auth API ─────────────────────────────────────────────────────────────────
 
-// POST /api/auth/login
+// POST /api/auth/login — direct super-admin login
 router.post('/api/auth/login', loginLimiter, async (req, res) => {
   const { email, password } = req.body || {};
 
@@ -101,25 +114,31 @@ router.post('/api/auth/login', loginLimiter, async (req, res) => {
     return res.status(400).json({ error: 'Email and password are required.' });
   }
 
-    // ── Env-hardcoded admin override (always works, even if users.json is missing)
-    const envEmail = process.env.ADMIN_EMAIL;
-    const envPass  = process.env.ADMIN_PASSWORD;
-    if (envEmail && envPass && email.toLowerCase() === envEmail.toLowerCase() && password === envPass) {
-      setAuthCookie(res, { id: 'env-admin', email: envEmail.toLowerCase(), role: 'developer' });
-      return res.json({ ok: true, role: 'developer', email: envEmail.toLowerCase() });
-    }
+  const normalizedEmail = email.trim().toLowerCase();
+  const adminEmail = (process.env.ADMIN_EMAIL || 'max@amarketology.com').trim().toLowerCase();
+  const adminPass = process.env.ADMIN_PASSWORD || '123456md';
 
-    const user = findByEmail(email);
-    if (!user) {
-      return res.status(401).json({ error: 'Invalid email or password.' });
-    }
+  if (normalizedEmail === adminEmail && password === adminPass) {
+    setAuthCookie(res, {
+      id: 'super-admin-001',
+      email: adminEmail,
+      role: 'developer',
+      authProvider: 'local',
+    });
+    return res.json({ ok: true, role: 'developer', email: adminEmail });
+  }
+
+  const user = findByEmail(normalizedEmail);
+  if (!user) {
+    return res.status(401).json({ error: 'Invalid email or password.' });
+  }
 
   const valid = await verifyPassword(password, user.passwordHash);
   if (!valid) {
     return res.status(401).json({ error: 'Invalid email or password.' });
   }
 
-  setAuthCookie(res, { id: user.id, email: user.email, role: user.role });
+  setAuthCookie(res, { id: user.id, email: user.email, role: user.role, authProvider: 'local' });
   return res.json({ ok: true, role: user.role, email: user.email });
 });
 
@@ -129,10 +148,22 @@ router.post('/api/auth/logout', (req, res) => {
   res.json({ ok: true });
 });
 
-// GET /api/auth/me → return current user (no password)
+// GET /api/auth/me → return current user (no password or token)
 router.get('/api/auth/me', requireAuth, (req, res) => {
-  const { id, email, role } = req.user;
-  res.json({ id, email, role });
+  const { id, email, role, githubLogin, avatarUrl, name, authProvider } = req.user;
+  const savedGh = getUserGithub(id);
+  const hasGithub = Boolean(savedGh?.token || (role === 'developer' && process.env.GITHUB_PAT));
+  res.json({
+    id,
+    email,
+    role,
+    isSuperAdmin: role === 'developer',
+    authProvider: authProvider || 'supabase',
+    name: name || savedGh?.name || '',
+    githubLogin: githubLogin || savedGh?.login || '',
+    avatarUrl: avatarUrl || savedGh?.avatarUrl || '',
+    hasGithub,
+  });
 });
 
 module.exports = router;

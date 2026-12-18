@@ -64,14 +64,33 @@ export const api = {
   login: (email, password) =>
     request('/api/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }),
   logout: () => request('/api/auth/logout', { method: 'POST' }),
+  githubConfig: () => request('/api/auth/github/config'),
+  loginWithGithubToken: (payload) =>
+    request('/api/auth/github/token', { method: 'POST', body: JSON.stringify(payload) }),
+  connectGithub: (payload) =>
+    request('/api/auth/github/connect', { method: 'POST', body: JSON.stringify(payload) }),
+  listGithubOwners: () => request('/api/github/owners'),
 
   // ── Sites ─────────────────────────────────────────────
   listSites: () => request('/api/sites'),
+  auditSites: () => request('/api/sites/audit'),
   createSite: (payload) => request('/api/sites', { method: 'POST', body: JSON.stringify(payload) }),
+  scaffoldAstroSite: (payload) =>
+    request('/api/sites/scaffold-astro', { method: 'POST', body: JSON.stringify(payload) }),
     verifySite: (id, pat) =>
       request(`/api/sites/${encodeURIComponent(id)}/verify`, {
         method: 'POST',
         body: JSON.stringify({ pat }),
+      }),
+    saveSitePat: (id, pat) =>
+      request(`/api/sites/${encodeURIComponent(id)}/pat`, {
+        method: 'POST',
+        body: JSON.stringify({ pat }),
+      }),
+    installSiteModule: (id, module) =>
+      request(`/api/sites/${encodeURIComponent(id)}/install-module`, {
+        method: 'POST',
+        body: JSON.stringify({ module }),
       }),
     updateSite: (id, fields) =>
       request(`/api/sites/${encodeURIComponent(id)}`, {
