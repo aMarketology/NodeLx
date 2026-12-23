@@ -61,4 +61,32 @@ async function upsertPageContent(siteId, pageKey, content) {
   return data;
 }
 
-module.exports = { getPageContent, seedPageContent, upsertPageContent, TABLE };
+async function listPageContents(siteId) {
+  const { data, error } = await getSupabaseClient()
+    .from(TABLE)
+    .select('page_key, content, updated_at')
+    .eq('site_id', siteId)
+    .order('updated_at', { ascending: false });
+
+  if (error) throw storeError(error);
+  return data || [];
+}
+
+async function deletePageContent(siteId, pageKey) {
+  const { error } = await getSupabaseClient()
+    .from(TABLE)
+    .delete()
+    .eq('site_id', siteId)
+    .eq('page_key', pageKey);
+
+  if (error) throw storeError(error);
+}
+
+module.exports = {
+  getPageContent,
+  seedPageContent,
+  upsertPageContent,
+  listPageContents,
+  deletePageContent,
+  TABLE,
+};

@@ -17,6 +17,61 @@ class GitSync {
   constructor() {
     this.token = process.env.GITHUB_PAT || '';
     this.octokit = this.token ? new Octokit({ auth: this.token }) : null;
+    this._repoLocks = new Map();
+  }
+
+  /**
+   * Serialize write operations per owner/repo@branch so concurrent editor saves
+   * and image-speed commits never race or collide with GitHub 409 errors.
+   */
+  async withRepoLock(owner, repo, branch, fn) {
+    const key = `${owner}/${repo}@${branch}`;
+    const prev = this._repoLocks.get(key) || Promise.resolve();
+    let release;
+    const next = new Promise((resolve) => { release = resolve; });
+    const tail = prev.then(() => next);
+    this._repoLocks.set(key, tail);
+
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (this._repoLocks.get(key) === tail) {
+        this._repoLocks.delete(key);
+      }
+    }
+  }
+
+  /**
+   * Commit a base64 payload via Contents API with automatic 1x SHA-mismatch retry.
+   */
+  async _commitContentsWithRetry(client, { owner, repo, branch, path, contentBase64, message }) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const existingSha = await this.getFileSha(client, owner, repo, branch, path);
+      try {
+        const { data } = await client.repos.createOrUpdateFileContents({
+          owner,
+          repo,
+          path,
+          message,
+          content: contentBase64,
+          branch,
+          ...(existingSha ? { sha: existingSha } : {}),
+        });
+        return {
+          path,
+          sha: data.commit?.sha || null,
+          commitUrl: data.commit?.html_url || null,
+        };
+      } catch (err) {
+        const isShaConflict = err.status === 409 || (err.status === 422 && /sha|does not match/i.test(err.message || ''));
+        if (isShaConflict && attempt === 0) {
+          continue; // re-read latest SHA and retry once
+        }
+        throw err;
+      }
+    }
   }
 
   isConfigured() {
@@ -161,27 +216,20 @@ class GitSync {
         const bytes = Buffer.byteLength(content, 'utf-8');
         const base64 = Buffer.from(content, 'utf-8').toString('base64');
 
-        // Contents API caps payloads at 1 MB — use the Git Data API beyond that.
-        if (bytes > 1024 * 1024) {
-          return this.commitLargeFile(client, owner, repo, branch, path, base64, message);
-        }
-
-        const existingSha = await this.getFileSha(client, owner, repo, branch, path);
-        const { data } = await client.repos.createOrUpdateFileContents({
-          owner,
-          repo,
-          path,
-          message,
-          content: base64,
-          branch,
-          ...(existingSha ? { sha: existingSha } : {}),
+        return this.withRepoLock(owner, repo, branch, async () => {
+          // Contents API caps payloads at 1 MB — use the Git Data API beyond that.
+          if (bytes > 1024 * 1024) {
+            return this.commitLargeFile(client, owner, repo, branch, path, base64, message);
+          }
+          return this._commitContentsWithRetry(client, {
+            owner,
+            repo,
+            branch,
+            path,
+            contentBase64: base64,
+            message,
+          });
         });
-
-        return {
-          path,
-          sha: data.commit?.sha || null,
-          commitUrl: data.commit?.html_url || null,
-        };
       }
 
       /**
@@ -249,22 +297,76 @@ class GitSync {
     const { owner, repo, branch } = this.resolveTarget(site);
     const path = repoPath.replace(/^\/+/, '');
 
-    const existingSha = await this.getFileSha(client, owner, repo, branch, path);
-    const { data } = await client.repos.createOrUpdateFileContents({
+    return this.withRepoLock(owner, repo, branch, async () =>
+      this._commitContentsWithRetry(client, {
+        owner,
+        repo,
+        branch,
+        path,
+        contentBase64: buffer.toString('base64'),
+        message,
+      })
+    );
+  }
+
+  /**
+   * List recent commits touching content/ on the site's branch using its PAT.
+   */
+  async listContentCommits(site, limit = 20) {
+    const client = this.clientFor(site);
+    if (!client) throw new Error('No GitHub token configured for this site');
+    const { owner, repo, branch } = this.resolveTarget(site);
+    const { data } = await client.repos.listCommits({
       owner,
       repo,
-      path,
-      message,
-      content: buffer.toString('base64'),
-      branch,
-      ...(existingSha ? { sha: existingSha } : {}),
+      sha: branch,
+      path: 'content',
+      per_page: Math.min(Math.max(Number(limit) || 20, 1), 50),
     });
+    return data.map((c) => ({
+      sha: c.sha,
+      shortSha: c.sha.slice(0, 7),
+      message: c.commit?.message || '',
+      author: c.commit?.author?.name || c.author?.login || '',
+      date: c.commit?.author?.date || '',
+      url: c.html_url || null,
+    }));
+  }
 
-    return {
-      path,
-      sha: data.commit?.sha || null,
-      commitUrl: data.commit?.html_url || null,
-    };
+  /**
+   * Read all content/*.json files present at a specific commit SHA (used for rollback).
+   */
+  async readContentFilesAtCommit(site, commitSha) {
+    const client = this.clientFor(site);
+    if (!client) throw new Error('No GitHub token configured for this site');
+    const { owner, repo } = this.resolveTarget(site);
+
+    const { data: commitData } = await client.repos.getCommit({
+      owner,
+      repo,
+      ref: commitSha,
+    });
+    const contentFiles = (commitData.files || [])
+      .map((f) => f.filename)
+      .filter((f) => /^content\/[a-zA-Z0-9_-]+\.json$/.test(f));
+
+    if (contentFiles.length === 0) {
+      throw new Error(`Commit ${commitSha.slice(0, 7)} did not modify any content/*.json files`);
+    }
+
+    const restored = [];
+    for (const filePath of contentFiles) {
+      const { data } = await client.repos.getContent({
+        owner,
+        repo,
+        path: filePath,
+        ref: commitSha,
+      });
+      if (!data || Array.isArray(data) || !data.content) continue;
+      const text = Buffer.from(data.content, 'base64').toString('utf-8');
+      restored.push({ path: filePath, content: text });
+    }
+    return restored;
   }
 }
 

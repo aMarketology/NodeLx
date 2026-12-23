@@ -1,0 +1,17 @@
+{
+  "brandName": "Austin-Web LKX",
+  "tagline": "Node List of Keys · Modular Front-End Builder",
+  "theme": {
+    "accent": "#ac3448",
+    "background": "#ffffff",
+    "text": "#0f172a",
+    "muted": "#475569"
+  },
+  "nav": [
+    { "label": "Features", "href": "#features" },
+    { "label": "How It Works", "href": "#how-it-works" },
+    { "label": "FAQ", "href": "#faq" },
+    { "label": "Inline Editor", "href": "/admin/login" }
+  ],
+  "footerText": "© 2026 Austin-Web LKX — Powered by @austin-web/lkx + Astro 5."
+}

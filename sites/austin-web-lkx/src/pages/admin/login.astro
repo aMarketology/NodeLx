@@ -1,0 +1,81 @@
+---
+import Layout from '../../layouts/Layout.astro';
+import { getContent } from '@austin-web/lkx/core';
+
+const site = await getContent('site');
+---
+<Layout title={`Inline Editor Sign In · ${site.brandName}`} site={site}>
+  <section class="login-wrap">
+    <form id="login-form" class="login-box">
+      <h1>Austin-Web LKX Inline Editor</h1>
+      <p>Sign in to activate live text editing &amp; Duda-style list controls right on this page.</p>
+      <div id="login-err" class="err" style="display:none;"></div>
+      <label for="pw">Site Editor Password</label>
+      <input id="pw" type="password" required placeholder="123456md" />
+      <button type="submit">Activate Inline Editor</button>
+    </form>
+  </section>
+</Layout>
+
+<script>
+  const form = document.getElementById('login-form') as HTMLFormElement | null;
+  const errEl = document.getElementById('login-err') as HTMLDivElement | null;
+  form?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (errEl) errEl.style.display = 'none';
+    const password = (document.getElementById('pw') as HTMLInputElement).value;
+    const res = await fetch('/api/admin/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password }),
+    });
+    if (res.ok) {
+      window.location.href = '/';
+    } else {
+      const data = await res.json().catch(() => ({}));
+      if (errEl) {
+        errEl.textContent = data.error || 'Invalid password';
+        errEl.style.display = 'block';
+      }
+    }
+  });
+</script>
+
+<style>
+  .login-wrap { max-width: 440px; margin: 96px auto; padding: 0 24px; }
+  .login-box {
+    border: 1px solid #e2e8f0;
+    border-radius: 14px;
+    padding: 32px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    background: #fff;
+  }
+  h1 { margin: 0; font-family: 'EB Garamond', Georgia, serif; font-size: 26px; }
+  p { margin: 0 0 8px; color: var(--muted); font-size: 14px; }
+  label { font-size: 13px; font-weight: 600; }
+  input {
+    padding: 10px 12px;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    font-size: 15px;
+  }
+  button {
+    margin-top: 8px;
+    padding: 11px 16px;
+    border: none;
+    border-radius: 8px;
+    background: var(--accent);
+    color: #fff;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .err {
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: #fef2f2;
+    color: #b91c1c;
+    font-size: 13px;
+  }
+</style>

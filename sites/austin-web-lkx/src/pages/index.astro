@@ -1,0 +1,179 @@
+---
+import Layout from '../layouts/Layout.astro';
+import { getContent } from '@austin-web/lkx/core';
+
+const home = await getContent('home');
+const site = await getContent('site');
+
+const featureTemplate = JSON.stringify({
+  title: 'New Modular Capability',
+  description: 'Click to edit this description directly on the live page.',
+});
+
+const faqTemplate = JSON.stringify({
+  question: 'New FAQ Question?',
+  answer: 'Click to edit the answer inline, or reorder this FAQ with the ↑ ↓ buttons.',
+});
+---
+<Layout title={`${site.brandName} — ${site.tagline || ''}`} site={site} page="home">
+  <section class="hero container">
+    <span class="badge" data-editable="hero.badge">{home.hero.badge}</span>
+    <h1 data-editable="hero.title">{home.hero.title}</h1>
+    <p class="subtitle" data-editable="hero.subtitle">{home.hero.subtitle}</p>
+    <div class="actions">
+      <a class="btn-primary" href={home.hero.primaryCtaHref} data-editable="hero.primaryCta">
+        {home.hero.primaryCta}
+      </a>
+      <a class="btn-secondary" href={home.hero.secondaryCtaHref} data-editable="hero.secondaryCta">
+        {home.hero.secondaryCta}
+      </a>
+    </div>
+  </section>
+
+  <section id="features" class="section container">
+    <h2>Modular by Design</h2>
+    <div class="grid-3" data-lkx-list="features" data-lkx-template={featureTemplate}>
+      {(home.features || []).map((f: any, idx: number) => (
+        <article class="card" data-lkx-item-index={idx}>
+          <h3 data-editable={`features.${idx}.title`}>{f.title}</h3>
+          <p data-editable={`features.${idx}.description`}>{f.description}</p>
+        </article>
+      ))}
+    </div>
+  </section>
+
+  <section id="how-it-works" class="section container">
+    <h2 data-editable="howItWorks.heading">{home.howItWorks.heading}</h2>
+    <div class="grid-3">
+      {(home.howItWorks?.steps || []).map((s: any, idx: number) => (
+        <article class="step">
+          <span class="step-num">{s.step}</span>
+          <h3 data-editable={`howItWorks.steps.${idx}.title`}>{s.title}</h3>
+          <p data-editable={`howItWorks.steps.${idx}.description`}>{s.description}</p>
+        </article>
+      ))}
+    </div>
+  </section>
+
+  <section id="faq" class="section container">
+    <h2>Frequently Asked Questions</h2>
+    <div class="faq-list" data-lkx-list="faqs" data-lkx-template={faqTemplate}>
+      {(home.faqs || []).map((item: any, idx: number) => (
+        <article class="faq-item" data-lkx-item-index={idx}>
+          <h3 data-editable={`faqs.${idx}.question`}>{item.question}</h3>
+          <p data-editable={`faqs.${idx}.answer`}>{item.answer}</p>
+        </article>
+      ))}
+    </div>
+  </section>
+
+  <section class="cta container">
+    <h2 data-editable="cta.heading">{home.cta.heading}</h2>
+    <p data-editable="cta.body">{home.cta.body}</p>
+    <a class="btn-primary" href={home.cta.buttonHref} data-editable="cta.buttonText">
+      {home.cta.buttonText}
+    </a>
+  </section>
+</Layout>
+
+<style>
+  .hero { padding: 88px 24px 56px; text-align: center; }
+  .badge {
+    display: inline-block;
+    padding: 6px 14px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    background: rgba(172, 52, 72, 0.08);
+    color: var(--accent);
+    margin-bottom: 20px;
+  }
+  .hero h1 {
+    font-family: 'EB Garamond', Georgia, serif;
+    font-size: clamp(2.5rem, 5.5vw, 4rem);
+    line-height: 1.08;
+    letter-spacing: -0.02em;
+    margin: 0 auto 20px;
+    max-width: 820px;
+  }
+  .subtitle {
+    font-size: 18px;
+    color: var(--muted);
+    max-width: 640px;
+    margin: 0 auto 32px;
+  }
+  .actions { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+  .btn-primary {
+    display: inline-block;
+    padding: 12px 24px;
+    border-radius: 8px;
+    background: var(--accent);
+    color: #fff;
+    font-weight: 600;
+    font-size: 15px;
+  }
+  .btn-secondary {
+    display: inline-block;
+    padding: 12px 24px;
+    border-radius: 8px;
+    border: 1px solid #cbd5e1;
+    color: var(--text);
+    font-weight: 600;
+    font-size: 15px;
+  }
+  .section { padding: 48px 24px; }
+  .section h2 {
+    font-family: 'EB Garamond', Georgia, serif;
+    font-size: 32px;
+    letter-spacing: -0.01em;
+    margin: 0 0 28px;
+  }
+  .grid-3 {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    gap: 24px;
+  }
+  .card, .step {
+    padding: 26px;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    background: #fff;
+  }
+  .card h3, .step h3 { margin: 0 0 8px; font-size: 18px; }
+  .card p, .step p { margin: 0; color: var(--muted); font-size: 15px; }
+  .step-num {
+    display: inline-block;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--accent);
+    margin-bottom: 10px;
+  }
+  .faq-list {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .faq-item {
+    padding: 22px 24px;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    background: #fff;
+  }
+  .faq-item h3 { margin: 0 0 6px; font-size: 17px; }
+  .faq-item p { margin: 0; color: var(--muted); font-size: 15px; }
+  .cta {
+    margin-top: 56px;
+    padding: 56px 32px;
+    border-radius: 16px;
+    background: #faf6f3;
+    border: 1px solid #e8d8c8;
+    text-align: center;
+  }
+  .cta h2 {
+    font-family: 'EB Garamond', Georgia, serif;
+    margin: 0 0 12px;
+    font-size: 32px;
+  }
+  .cta p { margin: 0 auto 24px; max-width: 540px; color: var(--muted); }
+</style>

@@ -3,8 +3,10 @@ const { getSites, getSiteById, upsertSite, updateSite, deleteSite, idFromRepo } 
 const { setToken, removeToken, getToken } = require('../siteTokens');
 const { callRevalidate } = require('../revalidate');
 const { requireAuth, requireRole } = require('../auth/middleware');
-const { getPageContent, seedPageContent, upsertPageContent } = require('../pageContent');
+const { filterSitesForUser, requireSiteAccess } = require('../auth/siteAccess');
+const { getPageContent, seedPageContent, upsertPageContent, listPageContents, deletePageContent } = require('../pageContent');
 const { installModuleForSite } = require('../moduleInstaller');
+const { applyContentOps } = require('../contentOps');
 
 const router = express.Router();
 
@@ -44,9 +46,9 @@ module.exports = function sitesRouter(gitSync) {
 
   // ─── Developer UI (cookie auth) ──────────────────────────────────────────
 
-  // GET /api/sites → list all sites (developer only)
-  router.get('/api/sites', requireAuth, requireRole('developer'), (req, res) => {
-    res.json({ sites: getSites() });
+  // GET /api/sites → list sites visible to the signed-in user (super-admin sees all; clients see assigned only)
+  router.get('/api/sites', requireAuth, (req, res) => {
+    res.json({ sites: filterSitesForUser(req.user, getSites()) });
   });
 
   // GET /api/sites/audit → inspect each site's GitHub repo for PAT health, framework, content JSONs, and installed NodeLKX modules
@@ -408,26 +410,36 @@ module.exports = function sitesRouter(gitSync) {
     // cookie-authenticated endpoints (the API-key bridge below is for the
     // client's own admin panel).
 
-    // GET /api/editor/content/:siteId/:page → read current content from GitHub
-    router.get('/api/editor/content/:siteId/:page', requireAuth, requireRole('developer'), sync, async (req, res) => {
+    // GET /api/editor/content/:siteId/:page → read current content from GitHub (super-admin or assigned client)
+    router.get('/api/editor/content/:siteId/:page', requireAuth, requireSiteAccess('siteId'), sync, async (req, res) => {
       const site = getSiteById(req.params.siteId);
       if (!site) return res.status(404).json({ error: `Unknown site: ${req.params.siteId}` });
 
       const page = req.params.page.replace(/[^a-zA-Z0-9_-]/g, '');
       try {
+        if (req.query.draft === 'true') {
+          try {
+            const draft = await getPageContent(site.id, page);
+            if (draft?.content) {
+              return res.json({ ok: true, content: draft.content, draft: true, updatedAt: draft.updated_at });
+            }
+          } catch {
+            // Fall through to published content if draft table isn't initialized yet
+          }
+        }
         if (usesSupabaseContent(site)) {
           const content = await readStoredPage(site, page, req.gitSync);
           return res.json({ ok: true, content, store: 'supabase' });
         }
         const { content, sha } = await req.gitSync.readFile(site, `content/${page}.json`);
-        res.json({ ok: true, content: JSON.parse(content), sha });
+        res.json({ ok: true, content: JSON.parse(content), sha, draft: false });
       } catch (err) {
         res.status(500).json({ error: err.message });
       }
     });
 
     // PUT /api/editor/content/:siteId/:page → staging writes Supabase; live main commits are refused
-    router.put('/api/editor/content/:siteId/:page', requireAuth, requireRole('developer'), sync, async (req, res) => {
+    router.put('/api/editor/content/:siteId/:page', requireAuth, requireSiteAccess('siteId', { write: true }), sync, async (req, res) => {
       const site = getSiteById(req.params.siteId);
       if (!site) return res.status(404).json({ error: `Unknown site: ${req.params.siteId}` });
 
@@ -467,6 +479,76 @@ module.exports = function sitesRouter(gitSync) {
       }
     });
 
+    // Shared handler for structured list/scalar content operations (set, add, remove, reorder)
+    const handleContentOps = async (req, res, siteId) => {
+      const site = getSiteById(siteId);
+      if (!site) return res.status(404).json({ error: `Unknown site: ${siteId}` });
+
+      const page = req.params.page.replace(/[^a-zA-Z0-9_-]/g, '');
+      const { ops, authorEmail, revalidatePaths = ['/'] } = req.body || {};
+
+      if (!Array.isArray(ops) || ops.length === 0) {
+        return res.status(400).json({ error: 'ops must be a non-empty array' });
+      }
+
+      try {
+        if (mainCommitBlocked(site) && !req.body?.publishToProduction) {
+          return res.status(409).json({
+            error: 'This site publishes to the client server. Edit the staging site instead.',
+          });
+        }
+
+        const current = usesSupabaseContent(site)
+          ? await readStoredPage(site, page, req.gitSync)
+          : JSON.parse((await req.gitSync.readFile(site, `content/${page}.json`)).content);
+
+        let updated;
+        try {
+          updated = applyContentOps(current, ops);
+        } catch (opErr) {
+          return res.status(400).json({ error: opErr.message });
+        }
+
+        if (usesSupabaseContent(site)) {
+          const stored = await writeStoredPage(site, page, updated, revalidatePaths);
+          return res.json({ ...stored, content: updated });
+        }
+
+        const commit = await req.gitSync.commitFile(
+          site,
+          `content/${page}.json`,
+          JSON.stringify(updated, null, 2) + '\n',
+          `content: apply ${ops.length} op(s) to ${page}.json${authorEmail ? ` by ${authorEmail}` : ''}`,
+        );
+
+        const revalidateResults =
+          site.liveUrl && Array.isArray(revalidatePaths) && revalidatePaths.length
+            ? await callRevalidate(site.liveUrl, revalidatePaths)
+            : [];
+
+        return res.json({ ok: true, content: updated, commit, revalidate: revalidateResults });
+      } catch (err) {
+        return res.status(500).json({ error: err.message });
+      }
+    };
+
+    // POST /api/editor/content/:siteId/:page/ops (cookie auth — super-admin or assigned client)
+    router.post(
+      '/api/editor/content/:siteId/:page/ops',
+      requireAuth,
+      requireSiteAccess('siteId', { write: true }),
+      sync,
+      (req, res) => handleContentOps(req, res, req.params.siteId),
+    );
+
+    // POST /api/sites/:id/content/:page/ops (API key bridge — Next.js & Astro client sites)
+    router.post(
+      '/api/sites/:id/content/:page/ops',
+      sync,
+      requireApiKey,
+      (req, res) => handleContentOps(req, res, req.params.id),
+    );
+
     // GET /api/sites/:id/content/:page → read current content from GitHub
       // (used by the NodeLx editor to load current values for the sidebar).
       router.get('/api/sites/:id/content/:page', sync, requireApiKey, async (req, res) => {
@@ -475,12 +557,22 @@ module.exports = function sitesRouter(gitSync) {
 
       const page = req.params.page.replace(/[^a-zA-Z0-9_-]/g, '');
       try {
+        if (req.query.draft === 'true') {
+          try {
+            const draft = await getPageContent(site.id, page);
+            if (draft?.content) {
+              return res.json({ ok: true, content: draft.content, draft: true, updatedAt: draft.updated_at });
+            }
+          } catch {
+            // Fall through to published content if draft table isn't initialized yet
+          }
+        }
         if (usesSupabaseContent(site)) {
           const content = await readStoredPage(site, page, req.gitSync);
           return res.json({ ok: true, content, store: 'supabase' });
         }
         const { content, sha } = await req.gitSync.readFile(site, `content/${page}.json`);
-        res.json({ ok: true, content: JSON.parse(content), sha });
+        res.json({ ok: true, content: JSON.parse(content), sha, draft: false });
       } catch (err) {
         res.status(500).json({ error: err.message });
       }
@@ -499,8 +591,14 @@ module.exports = function sitesRouter(gitSync) {
 
     try {
       if (mainCommitBlocked(site) && !req.body?.publishToProduction) {
-        return res.status(409).json({
-          error: 'This site publishes to the client server. Edit the staging site instead.',
+        const saved = await upsertPageContent(site.id, page, content);
+        return res.json({
+          ok: true,
+          draft: true,
+          page,
+          siteId: site.id,
+          updatedAt: saved.updated_at,
+          message: 'Saved to draft sandbox. Review and publish from the NodeLkx dashboard.',
         });
       }
       if (usesSupabaseContent(site)) {
@@ -545,6 +643,119 @@ module.exports = function sitesRouter(gitSync) {
         },
       });
     });
+
+  // ─── Draft Review, Publish-to-Live, History & Rollback (Developer UI) ─────
+
+  // GET /api/sites/:id/drafts → list pending sandbox drafts awaiting review
+  router.get('/api/sites/:id/drafts', requireAuth, requireSiteAccess(), async (req, res) => {
+    const site = getSiteById(req.params.id);
+    if (!site) return res.status(404).json({ error: `Unknown site: ${req.params.id}` });
+    try {
+      const drafts = await listPageContents(site.id);
+      res.json({ ok: true, siteId: site.id, drafts });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // DELETE /api/sites/:id/drafts/:page → discard one pending draft
+  router.delete('/api/sites/:id/drafts/:page', requireAuth, requireSiteAccess(), async (req, res) => {
+    const site = getSiteById(req.params.id);
+    if (!site) return res.status(404).json({ error: `Unknown site: ${req.params.id}` });
+    const page = req.params.page.replace(/[^a-zA-Z0-9_-]/g, '');
+    try {
+      await deletePageContent(site.id, page);
+      res.json({ ok: true, discarded: page });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // POST /api/sites/:id/publish → commit reviewed draft(s) to GitHub main using site PAT
+  router.post('/api/sites/:id/publish', sync, requireAuth, requireSiteAccess(), async (req, res) => {
+    const site = getSiteById(req.params.id);
+    if (!site) return res.status(404).json({ error: `Unknown site: ${req.params.id}` });
+
+    const { pages, message, revalidatePaths = ['/'] } = req.body || {};
+    try {
+      const allDrafts = await listPageContents(site.id);
+      const targets = Array.isArray(pages) && pages.length
+        ? allDrafts.filter((d) => pages.includes(d.page_key))
+        : allDrafts;
+
+      if (targets.length === 0) {
+        return res.status(400).json({ error: 'No pending drafts to publish.' });
+      }
+
+      const commits = [];
+      for (const draft of targets) {
+        const repoPath = `content/${draft.page_key}.json`;
+        const body = JSON.stringify(draft.content, null, 2) + '\n';
+        const commitMsg =
+          message ||
+          `content: publish ${draft.page_key}.json via NodeLkx${req.user?.email ? ` by ${req.user.email}` : ''}`;
+        const commit = await req.gitSync.commitFile(site, repoPath, body, commitMsg);
+        await deletePageContent(site.id, draft.page_key);
+        commits.push({ page: draft.page_key, ...commit });
+      }
+
+      const revalidateResults =
+        site.liveUrl && Array.isArray(revalidatePaths) && revalidatePaths.length
+          ? await callRevalidate(site.liveUrl, revalidatePaths)
+          : [];
+
+      res.json({ ok: true, published: commits, revalidate: revalidateResults });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // GET /api/sites/:id/history → list recent content/ commits on GitHub via site PAT
+  router.get('/api/sites/:id/history', sync, requireAuth, requireSiteAccess(), async (req, res) => {
+    const site = getSiteById(req.params.id);
+    if (!site) return res.status(404).json({ error: `Unknown site: ${req.params.id}` });
+    try {
+      const commits = await req.gitSync.listContentCommits(site, req.query.limit);
+      res.json({ ok: true, siteId: site.id, commits });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // POST /api/sites/:id/rollback/:sha → restore content/*.json from an older commit SHA via site PAT
+  router.post('/api/sites/:id/rollback/:sha', sync, requireAuth, requireSiteAccess(), async (req, res) => {
+    const site = getSiteById(req.params.id);
+    if (!site) return res.status(404).json({ error: `Unknown site: ${req.params.id}` });
+
+    const sha = String(req.params.sha || '').replace(/[^a-fA-F0-9]/g, '');
+    if (sha.length < 7) return res.status(400).json({ error: 'Invalid commit SHA' });
+
+    const { revalidatePaths = ['/'] } = req.body || {};
+    try {
+      const files = await req.gitSync.readContentFilesAtCommit(site, sha);
+      const commits = [];
+      for (const file of files) {
+        const commit = await req.gitSync.commitFile(
+          site,
+          file.path,
+          file.content,
+          `revert: restore ${file.path} from ${sha.slice(0, 7)}${req.user?.email ? ` by ${req.user.email}` : ''}`
+        );
+        const pageKey = file.path.replace(/^content\//, '').replace(/\.json$/, '');
+        try { await deletePageContent(site.id, pageKey); } catch {}
+        commits.push({ path: file.path, ...commit });
+      }
+
+      const revalidateResults =
+        site.liveUrl && Array.isArray(revalidatePaths) && revalidatePaths.length
+          ? await callRevalidate(site.liveUrl, revalidatePaths)
+          : [];
+
+      res.json({ ok: true, restoredFrom: sha, commits, revalidate: revalidateResults });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
 
   // ─── Supabase content handling ────────────────────────────────────────────
   // For sites using Supabase as the content store, route saves to Supabase

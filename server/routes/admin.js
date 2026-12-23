@@ -8,6 +8,7 @@ const { setAuthCookie, clearAuthCookie, verifyToken, COOKIE_NAME } = require('..
 const { requireAuth, requireRole } = require('../auth/middleware');
 const { getUserGithub } = require('../auth/githubTokens');
 const { getSupabaseClient } = require('../supabase');
+const { getAssignedSiteIds } = require('../auth/siteAccess');
 
 const getSuperAdminEmails = () =>
   (process.env.SUPER_ADMIN_EMAILS || process.env.ADMIN_EMAIL || 'max@amarketology.com')
@@ -106,7 +107,7 @@ router.get('/admin/logout', (req, res) => {
 
 // ─── Auth API ─────────────────────────────────────────────────────────────────
 
-// POST /api/auth/login — direct super-admin login
+// POST /api/auth/login — Supabase Auth primary (super-admin + scoped clients)
 router.post('/api/auth/login', loginLimiter, async (req, res) => {
   const { email, password } = req.body || {};
 
@@ -115,17 +116,84 @@ router.post('/api/auth/login', loginLimiter, async (req, res) => {
   }
 
   const normalizedEmail = email.trim().toLowerCase();
-  const adminEmail = (process.env.ADMIN_EMAIL || 'max@amarketology.com').trim().toLowerCase();
-  const adminPass = process.env.ADMIN_PASSWORD || '123456md';
+  const superAdminEmails = getSuperAdminEmails();
 
-  if (normalizedEmail === adminEmail && password === adminPass) {
+  // ── Primary: Authenticate live against Supabase Auth ──
+  if (process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY) {
+    try {
+      const sb = getSupabaseClient();
+      const { data, error } = await sb.auth.signInWithPassword({
+        email: normalizedEmail,
+        password,
+      });
+
+      if (error || !data?.user) {
+        return res.status(401).json({ error: 'Invalid email or password.' });
+      }
+
+      const sbUser = data.user;
+      const metaRole = sbUser.app_metadata?.role;
+      const isSuperAdmin =
+        metaRole === 'super_admin' ||
+        superAdminEmails.includes((sbUser.email || '').toLowerCase());
+
+      if (isSuperAdmin) {
+        setAuthCookie(res, {
+          id: sbUser.id,
+          email: sbUser.email.toLowerCase(),
+          role: 'developer',
+          authProvider: 'supabase',
+          siteIds: ['*'],
+        });
+        return res.json({
+          ok: true,
+          role: 'developer',
+          email: sbUser.email.toLowerCase(),
+          authProvider: 'supabase',
+          siteIds: ['*'],
+        });
+      }
+
+      // Non-super-admin: check per-client site assignments in public.user_site_access
+      const siteIds = await getAssignedSiteIds(sbUser.id);
+      if (siteIds.length === 0) {
+        return res.status(403).json({
+          error: 'Access restricted — no sites are assigned to this account yet.',
+        });
+      }
+
+      setAuthCookie(res, {
+        id: sbUser.id,
+        email: sbUser.email.toLowerCase(),
+        role: 'client',
+        authProvider: 'supabase',
+        siteIds,
+      });
+      return res.json({
+        ok: true,
+        role: 'client',
+        email: sbUser.email.toLowerCase(),
+        authProvider: 'supabase',
+        siteIds,
+      });
+    } catch (err) {
+      console.error('[Auth] Supabase login error:', err.message);
+      return res.status(503).json({ error: 'Authentication service temporarily unavailable.' });
+    }
+  }
+
+  // ── Offline fallback (only when Supabase env vars are absent) ──
+  const adminEmail = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
+  const adminPass = process.env.ADMIN_PASSWORD || '';
+  if (adminEmail && adminPass && normalizedEmail === adminEmail && password === adminPass) {
     setAuthCookie(res, {
       id: 'super-admin-001',
       email: adminEmail,
       role: 'developer',
-      authProvider: 'local',
+      authProvider: 'env',
+      siteIds: ['*'],
     });
-    return res.json({ ok: true, role: 'developer', email: adminEmail });
+    return res.json({ ok: true, role: 'developer', email: adminEmail, authProvider: 'env' });
   }
 
   const user = findByEmail(normalizedEmail);
@@ -138,8 +206,8 @@ router.post('/api/auth/login', loginLimiter, async (req, res) => {
     return res.status(401).json({ error: 'Invalid email or password.' });
   }
 
-  setAuthCookie(res, { id: user.id, email: user.email, role: user.role, authProvider: 'local' });
-  return res.json({ ok: true, role: user.role, email: user.email });
+  setAuthCookie(res, { id: user.id, email: user.email, role: user.role, authProvider: 'local', siteIds: user.siteIds || [] });
+  return res.json({ ok: true, role: user.role, email: user.email, authProvider: 'local' });
 });
 
 // POST /api/auth/logout
@@ -150,7 +218,7 @@ router.post('/api/auth/logout', (req, res) => {
 
 // GET /api/auth/me → return current user (no password or token)
 router.get('/api/auth/me', requireAuth, (req, res) => {
-  const { id, email, role, githubLogin, avatarUrl, name, authProvider } = req.user;
+  const { id, email, role, githubLogin, avatarUrl, name, authProvider, siteIds } = req.user;
   const savedGh = getUserGithub(id);
   const hasGithub = Boolean(savedGh?.token || (role === 'developer' && process.env.GITHUB_PAT));
   res.json({
@@ -159,6 +227,7 @@ router.get('/api/auth/me', requireAuth, (req, res) => {
     role,
     isSuperAdmin: role === 'developer',
     authProvider: authProvider || 'supabase',
+    siteIds: role === 'developer' ? ['*'] : (siteIds || []),
     name: name || savedGh?.name || '',
     githubLogin: githubLogin || savedGh?.login || '',
     avatarUrl: avatarUrl || savedGh?.avatarUrl || '',

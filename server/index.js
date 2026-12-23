@@ -44,7 +44,10 @@ class NodeLxServer {
 
   async initialize() {
     // Middleware
-    this.app.use(helmet({ contentSecurityPolicy: false })); // CSP off for iframe previews
+    this.app.use(helmet({
+      contentSecurityPolicy: false, // CSP off for iframe previews
+      crossOriginResourcePolicy: { policy: 'cross-origin' }, // allow client sites to load /nodlkx-rose.jpg & /sdk/*
+    }));
     this.app.use(cors({
       origin: true,
       credentials: true,

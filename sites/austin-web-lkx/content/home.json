@@ -1,0 +1,65 @@
+{
+  "hero": {
+    "badge": "Austin-Web LKX · Node List of Keys",
+    "title": "The Modular Front-End Builder for Next.js & Astro",
+    "subtitle": "Give clients Duda-style click-to-edit simplicity without bloated page builders. Every edit maps to clean JSON keys in GitHub and goes live in seconds.",
+    "primaryCta": "Explore List of Keys",
+    "primaryCtaHref": "#features",
+    "secondaryCta": "Try Live Inline Editor",
+    "secondaryCtaHref": "/admin/login"
+  },
+  "features": [
+    {
+      "title": "Node List of Keys",
+      "description": "Every editable headline, card, and FAQ maps to a clean JSON key in content/*.json. Clients edit content safely while layout and design stay locked in code."
+    },
+    {
+      "title": "One Package for Next.js & Astro",
+      "description": "Drop @austin-web/lkx into a Next.js App Router site or mount it as an Astro React island. Same inline editor, same Git-backed publishing engine."
+    },
+    {
+      "title": "Duda-Style List Controls",
+      "description": "Add, reorder, and delete repeating cards, FAQs, or team members right on the live page — with schema validation and serialized Git writes."
+    }
+  ],
+  "howItWorks": {
+    "heading": "How Austin-Web LKX works",
+    "steps": [
+      {
+        "step": "01",
+        "title": "Install @austin-web/lkx",
+        "description": "Wire 3-line API handlers and drop <LkxEditor client:load /> into your Astro or Next.js layout."
+      },
+      {
+        "step": "02",
+        "title": "Edit text & lists live",
+        "description": "Sign in at /admin/login, toggle Edit Page, click any text block to revise copy, or add/reorder items in any list."
+      },
+      {
+        "step": "03",
+        "title": "Commit & go live in seconds",
+        "description": "Every save commits cleanly to your GitHub repo using a scoped PAT and revalidates automatically."
+      }
+    ]
+  },
+  "faqs": [
+    {
+      "question": "Does Austin-Web LKX lock us into a proprietary host?",
+      "answer": "Never. Your code and content/*.json live in your own GitHub repository and deploy anywhere Next.js or Astro runs — Vercel, Railway, Netlify, or your own server."
+    },
+    {
+      "question": "Can clients break the layout when editing?",
+      "answer": "No. Clients can only edit fields marked with data-editable and add/reorder/remove items inside structured lists validated against your JSON schema."
+    },
+    {
+      "question": "Can I test the inline editor on this exact page right now?",
+      "answer": "Yes! Click 'Try Live Inline Editor' above, sign in at /admin/login, and toggle Edit Page to edit any headline or add/reorder an FAQ right here."
+    }
+  ],
+  "cta": {
+    "heading": "See Austin-Web LKX live on this page",
+    "body": "Sign in to the inline editor to edit copy, add a new feature card, or reorder the FAQ list in real time.",
+    "buttonText": "Open Inline Editor",
+    "buttonHref": "/admin/login"
+  }
+}

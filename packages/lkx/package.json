@@ -1,0 +1,19 @@
+{
+  "name": "@austin-web/lkx",
+  "version": "0.1.0",
+  "description": "Austin-Web LKX (Node List of Keys) — modular, Git-backed inline editor & CMS adapters for Next.js and Astro.",
+  "type": "module",
+  "exports": {
+    "./core": "./src/core.js",
+    "./react": "./src/react.jsx",
+    "./astro": "./src/astro.js",
+    "./next": "./src/next.js"
+  },
+  "files": [
+    "src"
+  ],
+  "peerDependencies": {
+    "react": ">=18.0.0"
+  },
+  "license": "ISC"
+}
